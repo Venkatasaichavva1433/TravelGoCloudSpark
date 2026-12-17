@@ -1,0 +1,9 @@
+{
+  "outputDirectory": "dist",
+  "rewrites": [
+    {
+      "source": "/api/:first/:rest*",
+      "destination": "/api/index?path=:first/:rest*"
+    }
+  ]
+}
