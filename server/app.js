@@ -148,13 +148,19 @@ export function createApp({pool,sessionStore,awsStore=null}){
   if(!pool)throw new Error('A PostgreSQL connection pool is required.')
   if(!sessionStore)throw new Error('A PostgreSQL session store is required.')
   const app=express()
-  const isProduction=process.env.NODE_ENV==='production'
   const runAws=async operation=>{
     if(!awsStore)return
     try{await operation()}catch(error){console.error('AWS integration operation failed:',error)}
   }
   const cookieName='travelgo.sid'
-  const cookieOptions={httpOnly:true,secure:isProduction,sameSite:'lax',path:'/'}
+  const allowedOrigins=new Set(
+    String(process.env.ALLOWED_ORIGINS||'')
+      .split(',')
+      .map(value=>value.trim())
+      .filter(Boolean)
+      .flatMap(origin=>{try{return [new URL(origin).origin]}catch{return []}}),
+  )
+  const cookieOptions={httpOnly:true,secure:'auto',sameSite:'lax',path:'/'}
   const authLimiter=rateLimit({windowMs:15*60*1000,limit:20,standardHeaders:true,legacyHeaders:false})
   const sessionSecret=process.env.SESSION_SECRET
   if(!sessionSecret)throw new Error('SESSION_SECRET must be configured.')
@@ -172,7 +178,7 @@ export function createApp({pool,sessionStore,awsStore=null}){
         return
       }
       const expectedOrigin=`${request.protocol}://${request.get('host')}`
-      if(requestOrigin!==expectedOrigin){
+      if(requestOrigin!==expectedOrigin&&!allowedOrigins.has(requestOrigin)){
         response.status(403).json({error:'Request origin is not allowed.'})
         return
       }
@@ -277,7 +283,7 @@ export function createApp({pool,sessionStore,awsStore=null}){
   app.post('/api/auth/logout',(request,response,next)=>{
     request.session.destroy(error=>{
       if(error){next(error);return}
-      response.clearCookie(cookieName,cookieOptions)
+      response.clearCookie(cookieName,{httpOnly:true,sameSite:'lax',path:'/',secure:request.secure})
       response.json({ok:true})
     })
   })

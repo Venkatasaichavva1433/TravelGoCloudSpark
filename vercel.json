@@ -2,8 +2,8 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/api/:first/:rest*",
-      "destination": "/api/index?path=:first/:rest*"
+      "source": "/api/:path*",
+      "destination": "http://16.178.131.42/api/:path*"
     }
   ]
 }
