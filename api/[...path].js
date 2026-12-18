@@ -3,7 +3,7 @@ import expressSession from 'express-session'
 import pg from 'pg'
 import { createApp } from '../server/app.js'
 import { initializeDatabase } from '../server/db.js'
-import { createAwsStore } from '../server/aws.js'
+import { createAwsStore, runWithOidcToken } from '../server/aws.js'
 
 const { Pool } = pg
 const PgSessionStore = connectPgSimple(expressSession)
@@ -55,5 +55,6 @@ export default async function handler(request, response) {
     }
   }
 
-  return app(request, response)
+  const oidcToken = request.headers['x-vercel-oidc-token'] || process.env.VERCEL_OIDC_TOKEN
+  return runWithOidcToken(oidcToken, () => app(request, response))
 }

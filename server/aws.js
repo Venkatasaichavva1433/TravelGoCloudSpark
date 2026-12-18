@@ -1,8 +1,16 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import session from 'express-session'
 import { DynamoDBClient, DescribeTableCommand } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, DeleteCommand, GetCommand, PutCommand, ScanCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import { SNSClient, PublishCommand } from '@aws-sdk/client-sns'
 import { STSClient, AssumeRoleWithWebIdentityCommand } from '@aws-sdk/client-sts'
+
+const oidcTokenStorage = new AsyncLocalStorage()
+
+export function runWithOidcToken(token, fn) {
+  const normalized = Array.isArray(token) ? token[0] : token
+  return oidcTokenStorage.run(normalized || '', fn)
+}
 
 function roleArnFromEnvironment() {
   if (process.env.AWS_ROLE_ARN) return process.env.AWS_ROLE_ARN
@@ -13,21 +21,22 @@ function roleArnFromEnvironment() {
 
 function createCredentials(region) {
   const roleArn = process.env.AWS_ROLE_ARN || (process.env.VERCEL ? roleArnFromEnvironment() : null)
-  const webIdentityToken = process.env.VERCEL_OIDC_TOKEN
-  if (!roleArn || !webIdentityToken) return undefined
+  const useOidc = Boolean(roleArn && (process.env.VERCEL || process.env.VERCEL_OIDC_TOKEN))
+  if (!useOidc) return undefined
 
   let cachedCredentials = null
+  let cachedToken = null
   let inFlight = null
 
   return async () => {
     const activeRoleArn = process.env.AWS_ROLE_ARN || roleArnFromEnvironment()
-    const activeToken = process.env.VERCEL_OIDC_TOKEN
+    const activeToken = oidcTokenStorage.getStore() || process.env.VERCEL_OIDC_TOKEN
     if (!activeRoleArn || !activeToken) {
-      throw new Error('VERCEL_OIDC_TOKEN or AWS_ROLE_ARN is not configured.')
+      throw new Error('VERCEL_OIDC_TOKEN or AWS_ROLE_ARN is not configured on this request.')
     }
 
     const expiresAt = cachedCredentials?.expiration ? new Date(cachedCredentials.expiration).getTime() : 0
-    if (cachedCredentials && expiresAt - Date.now() > 60_000) {
+    if (cachedCredentials && cachedToken === activeToken && expiresAt - Date.now() > 60_000) {
       return cachedCredentials
     }
 
@@ -49,6 +58,7 @@ function createCredentials(region) {
           sessionToken: result.Credentials.SessionToken,
           expiration: result.Credentials.Expiration,
         }
+        cachedToken = activeToken
         return cachedCredentials
       } finally {
         inFlight = null
