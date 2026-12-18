@@ -144,11 +144,15 @@ async function getAccountData(pool,userId){
   }
 }
 
-export function createApp({pool,sessionStore}){
+export function createApp({pool,sessionStore,awsStore=null}){
   if(!pool)throw new Error('A PostgreSQL connection pool is required.')
   if(!sessionStore)throw new Error('A PostgreSQL session store is required.')
   const app=express()
   const isProduction=process.env.NODE_ENV==='production'
+  const runAws=async operation=>{
+    if(!awsStore)return
+    try{await operation()}catch(error){console.error('AWS integration operation failed:',error)}
+  }
   const cookieName='travelgo.sid'
   const cookieOptions={httpOnly:true,secure:isProduction,sameSite:'lax',path:'/'}
   const authLimiter=rateLimit({windowMs:15*60*1000,limit:20,standardHeaders:true,legacyHeaders:false})
@@ -187,7 +191,15 @@ export function createApp({pool,sessionStore}){
 
   app.get('/api/health',async(_request,response)=>{
     await pool.query('SELECT 1')
-    response.json({status:'ok'})
+    let aws=null
+    if(awsStore){
+      try{
+        aws=await awsStore.health()
+      }catch(error){
+        aws={dynamodb:'error',error:error.message}
+      }
+    }
+    response.json({status:'ok',aws})
   })
 
   app.get('/api/auth/session',(request,response)=>{
@@ -211,6 +223,7 @@ export function createApp({pool,sessionStore}){
       )
       const user=safeUser(result.rows[0])
       await setSessionUser(request,user)
+      if(!pool.isDynamoPool)await runAws(()=>awsStore.putUser(user))
       response.status(201).json({user,...await getAccountData(pool,user.id)})
     }catch(error){
       if(error.code==='23505'){
@@ -239,6 +252,7 @@ export function createApp({pool,sessionStore}){
     }
     const user=safeUser(account)
     await setSessionUser(request,user)
+    await runAws(()=>awsStore.updateLogin(user))
     response.json({user,...await getAccountData(pool,user.id)})
   })
 
@@ -289,6 +303,7 @@ export function createApp({pool,sessionStore}){
        ON CONFLICT (user_id) DO UPDATE SET favorites=EXCLUDED.favorites,checklist=EXCLUDED.checklist,updated_at=NOW()`,
       [request.session.user.id,JSON.stringify(favorites),JSON.stringify(checklist)],
     )
+    if(!pool.isDynamoPool)await runAws(()=>awsStore.putPreferences(request.session.user.id,favorites,checklist))
     response.json({favorites,checklist})
   })
 
@@ -306,12 +321,18 @@ export function createApp({pool,sessionStore}){
     await pool.query('INSERT INTO bookings (id,user_id,payload) VALUES ($1,$2,$3::jsonb)',[
       randomUUID(),request.session.user.id,JSON.stringify(booking),
     ])
+    await runAws(()=>pool.isDynamoPool?awsStore.notifyBooking(booking):awsStore.putBooking(request.session.user.id,booking))
     response.status(201).json({booking})
   })
 
   app.get('/api/inventory',async(_request,response)=>{
     const result=await pool.query('SELECT payload FROM inventory ORDER BY created_at DESC')
     response.json({items:result.rows.map(row=>row.payload)})
+  })
+
+  app.get('/api/destinations',async(_request,response)=>{
+    const items=await awsStore?.listDestinations()
+    response.json({items:items||[]})
   })
 
   app.get('/api/admin/inventory',requireAdmin,async(_request,response)=>{
@@ -330,6 +351,7 @@ export function createApp({pool,sessionStore}){
     await pool.query('INSERT INTO inventory (id,type,payload) VALUES ($1,$2,$3::jsonb)',[
       id,item.type,JSON.stringify(payload),
     ])
+    if(!pool.isDynamoPool)await runAws(()=>awsStore.putInventory(payload))
     response.status(201).json({item:payload})
   })
 
@@ -339,6 +361,32 @@ export function createApp({pool,sessionStore}){
       response.status(404).json({error:'Inventory listing was not found.'})
       return
     }
+    if(!pool.isDynamoPool)await runAws(()=>awsStore.deleteInventory(request.params.id))
+    response.json({ok:true})
+  })
+
+  app.post('/api/admin/destinations',requireAdmin,async(request,response)=>{
+    const name=String(request.body?.name||'').trim()
+    if(name.length<2||name.length>200){
+      response.status(400).json({error:'Enter a valid destination name.'})
+      return
+    }
+    const destination={
+      id:randomUUID(),
+      name,
+      location:String(request.body?.location||'').trim().slice(0,300),
+      description:String(request.body?.description||'').trim().slice(0,1000),
+      season:String(request.body?.season||'').trim().slice(0,100),
+      type:String(request.body?.type||'Other').trim().slice(0,100),
+      price:Number(request.body?.price||0),
+      image:String(request.body?.image||'').trim().slice(0,1000),
+    }
+    await runAws(()=>awsStore.putDestination(destination))
+    response.status(201).json({destination})
+  })
+
+  app.delete('/api/admin/destinations/:id',requireAdmin,async(request,response)=>{
+    await runAws(()=>awsStore.deleteDestination(request.params.id))
     response.json({ok:true})
   })
 

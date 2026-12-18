@@ -3,6 +3,7 @@ import expressSession from 'express-session'
 import pg from 'pg'
 import { createApp } from '../server/app.js'
 import { initializeDatabase } from '../server/db.js'
+import { createAwsStore } from '../server/aws.js'
 
 const { Pool } = pg
 const PgSessionStore = connectPgSimple(expressSession)
@@ -18,34 +19,40 @@ const pool = databaseUrl
 
 let app
 let databaseReady
+const awsStore = createAwsStore()
 
 export default async function handler(request, response) {
-  if (!pool || !sessionSecret) {
+  if ((!pool && !awsStore) || !sessionSecret) {
     response.status(503).json({
-      error: 'Account service is not configured. Set DATABASE_URL and SESSION_SECRET in Vercel.',
+      error: 'Account service is not configured. Set SESSION_SECRET and either DATABASE_URL or AWS_REGION + AWS_DYNAMODB_TABLE in Vercel.',
     })
     return
   }
 
   if (!app) {
-    const sessionStore = new PgSessionStore({
-      pool,
-      tableName: 'travelgo_sessions',
-      createTableIfMissing: true,
-      pruneSessionInterval: 15,
-    })
-    app = createApp({ pool, sessionStore })
+    const activePool = pool || awsStore.createPool()
+    const sessionStore = pool
+      ? new PgSessionStore({
+          pool,
+          tableName: 'travelgo_sessions',
+          createTableIfMissing: true,
+          pruneSessionInterval: 15,
+        })
+      : awsStore.createSessionStore()
+    app = createApp({ pool: activePool, sessionStore, awsStore })
   }
 
-  try {
-    databaseReady ||= initializeDatabase(pool)
-    await databaseReady
-  } catch (error) {
-    console.error('Vercel API database initialization failed:', error)
-    response.status(503).json({
-      error: 'Account database is unavailable. Check DATABASE_URL and the database connection.',
-    })
-    return
+  if (pool) {
+    try {
+      databaseReady ||= initializeDatabase(pool)
+      await databaseReady
+    } catch (error) {
+      console.error('Vercel API database initialization failed:', error)
+      response.status(503).json({
+        error: 'Account database is unavailable. Check DATABASE_URL and the database connection.',
+      })
+      return
+    }
   }
 
   return app(request, response)

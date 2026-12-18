@@ -45,6 +45,19 @@ npm run dev
 
 Vite proxies `/api` requests to the local Express server. The API requires a reachable PostgreSQL database, `DATABASE_URL`, and `SESSION_SECRET`.
 
+## AWS integration
+
+The existing Express API is also the AWS integration layer. It never sends AWS credentials to the browser.
+
+- Set `AWS_REGION=ap-southeast-2`.
+- Set `AWS_DYNAMODB_TABLE=TravelGo`. The existing table uses `id` as its partition key.
+- Set `AWS_SNS_TOPIC_ARN=arn:aws:sns:ap-southeast-2:568382903400:TravelGoNotifications`.
+- Set `AWS_ROLE_ARN=arn:aws:iam::568382903400:role/<existing-Vercel-OIDC-role>` after creating a dedicated Vercel OIDC role.
+
+AWS writes are mirrors of the existing application operations: traveller registration, login metadata, preferences, bookings, inventory and destinations are stored under prefixed `id` values such as `USER#...`, `BOOKING#...`, `INVENTORY#...` and `DESTINATION#...`. SNS publishes a booking confirmation after a booking is saved.
+
+Do not put `AWS_ACCESS_KEY_ID` or `AWS_SECRET_ACCESS_KEY` in Vite variables or committed files. For Vercel, configure an AWS IAM OIDC role and use `VERCEL_OIDC_TOKEN` as the workload identity. For EC2, attach an IAM instance role instead of adding credentials. The current EC2 instance is not required for Vercel deployment.
+
 ## Production build and start
 
 ```powershell

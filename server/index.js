@@ -5,6 +5,7 @@ import session from 'express-session'
 import { createApp } from './app.js'
 import { initializeDatabase } from './db.js'
 import { createMemoryPool } from './memoryPool.js'
+import { createAwsStore } from './aws.js'
 
 const {Pool}=pg
 const PgSessionStore=connectPgSimple(session)
@@ -16,6 +17,7 @@ async function start(){
     process.env.SESSION_SECRET='local-development-only-travelgo-session-secret'
   }
 
+  const awsStore=createAwsStore()
   let pool
   let sessionStore
   if(databaseUrl){
@@ -31,6 +33,10 @@ async function start(){
       createTableIfMissing:true,
       pruneSessionInterval:15,
     })
+  }else if(awsStore){
+    console.log('DATABASE_URL is not configured. Using AWS DynamoDB as primary data and session store.')
+    pool=awsStore.createPool()
+    sessionStore=awsStore.createSessionStore()
   }else{
     console.warn('DATABASE_URL is not configured. Using temporary in-memory data for local development.')
     pool=createMemoryPool()
@@ -39,7 +45,7 @@ async function start(){
 
   try{
     if(databaseUrl)await initializeDatabase(pool)
-    const app=createApp({pool,sessionStore})
+    const app=createApp({pool,sessionStore,awsStore})
     const server=app.listen(Number(process.env.PORT)||3001,()=>{
       console.log(`TravelGo server listening on port ${Number(process.env.PORT)||3001}`)
     })
